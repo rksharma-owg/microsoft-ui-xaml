@@ -1,0 +1,26 @@
+name: TitleBar PR 11895 link preflight
+on:
+  push:
+    branches: [ci/titlebar-spec-link-review-11895]
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [d9585d82cb57fa7e7fff056880352a654d1a10f7, c890ccb7ccc30895edf66f37f6ac41502a2902f0]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Verify checkout
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "${{ matrix.revision }}"
+      - name: Validate doc links
+        run: npx --yes unbroken -d external -e .unbroken_exclusions
+        working-directory: docs
+        timeout-minutes: 10
