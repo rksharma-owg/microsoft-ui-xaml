@@ -1,0 +1,51 @@
+name: WinUI 11894 documentation preflight
+on:
+  push:
+    branches: [ci/11894-doc-links]
+permissions:
+  contents: read
+jobs:
+  links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 2c8b6848f9c4ffa93022492ce78ef6efd9965d67
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify candidate and base
+        run: |
+          git log -1 --format='%H %P'
+          test "$(git rev-parse HEAD)" = 2c8b6848f9c4ffa93022492ce78ef6efd9965d67
+          test "$(git rev-parse HEAD^)" = e054820941a625079c033fa95272e1951ccc9cb7
+          git diff HEAD^ HEAD --check
+      - name: Verify the repaired links
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from urllib.request import urlopen
+
+          specs = Path("docs/api-specs")
+          links = [
+              (specs / "AnimatedIcon/AnimatedIconSpec.md", "this",
+               "https://learn.microsoft.com/en-us/windows/communitytoolkit/animations/lottie-scenarios/getting_started_codegen"),
+              (specs / "Breadcrumb/Breadcrumb.md", "InvokePattern",
+               "https://learn.microsoft.com/en-us/dotnet/framework/ui-automation/implementing-the-ui-automation-invoke-control-pattern"),
+          ]
+          for file, label, url in links:
+              assert f"[{label}]({url})" in file.read_text(encoding="utf-8"), file
+              with urlopen(url, timeout=15) as response:
+                  assert response.status == 200, url
+                  print(response.status, response.url)
+          file = specs / "ScrollPresenter-Scroll-Zoom-Starting-spec.md"
+          for name in ("ScrollPresenter", "ScrollView"):
+              target = f"../design-notes/{name}-spec.md"
+              assert f"]({target})" in file.read_text(encoding="utf-8"), target
+              assert (file.parent / target).is_file(), target
+              print("Exists", target)
+          PY
+      - name: Run repository documentation checker
+        working-directory: docs
+        run: npx --yes unbroken -d external -e .unbroken_exclusions
+        timeout-minutes: 10
