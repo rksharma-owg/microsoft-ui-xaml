@@ -61,6 +61,13 @@ jobs:
           & .github/scripts/build-pr.ps1 -Flavor x64chk -Platform x64 -Configuration Debug 2>&1 |
             Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "Product build failed: $LASTEXITCODE" }
+      - name: Preserve the exact standalone app package
+        uses: actions/upload-artifact@v6
+        with:
+          name: winui-package-${{ matrix.revision }}
+          path: source/PackageStore/Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg
+          if-no-files-found: error
+          retention-days: 7
       - name: Build WinUI test binaries
         shell: pwsh
         working-directory: source
@@ -108,9 +115,20 @@ jobs:
           Get-FileHash $package.FullName
           $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'winui-11897-nuget'
           Set-Location runner/repro
-          dotnet restore WinUIReview.csproj -r win-x64 -s $package.DirectoryName -s https://api.nuget.org/v3/index.json
+          $localFeed = [System.Security.SecurityElement]::Escape($package.DirectoryName)
+          @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local-winui" value="$localFeed" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
+            </packageSources>
+          </configuration>
+          "@ | Set-Content -Path NuGet.Config -Encoding utf8
+          dotnet restore WinUIReview.csproj -r win-x64 -p:Platform=x64 --configfile NuGet.Config
           if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
-          dotnet build WinUIReview.csproj -r win-x64 --no-restore
+          dotnet build WinUIReview.csproj -r win-x64 -p:Platform=x64 --no-restore
           if ($LASTEXITCODE -ne 0) { throw 'App build failed' }
           $app = Get-ChildItem bin -Filter WinUIReview.exe -Recurse -File |
             Select-Object -First 1
