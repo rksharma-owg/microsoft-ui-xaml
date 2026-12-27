@@ -4,14 +4,14 @@ on:
 permissions:
   contents: read
 jobs:
-  popup-baseline:
+  popup-candidate:
     runs-on: windows-2025-vs2026
     timeout-minutes: 105
     env:
       CL: /MP2
       EXPECTED_BASE: bfb1ed6c4835fd76abc1bf667641f0ff4a18347d
-      EXPECTED_HEAD: 1ce4a4db37e8c9937bf58560df50542272d50a14
-      EXPECTED_MERGE: 65f850c3c3d453e0fb2b70aa74279e922708790f
+      EXPECTED_HEAD: 903f9fe6c86965aadad5b652692aa2e1818da758
+      EXPECTED_MERGE: 2437d5b7a4344e2bcfc23676a4163a3999ce26dd
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -19,11 +19,11 @@ jobs:
           path: runner
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          repository: microsoft/microsoft-ui-xaml
-          ref: 65f850c3c3d453e0fb2b70aa74279e922708790f
+          repository: rksharma-owg/microsoft-ui-xaml
+          ref: 2437d5b7a4344e2bcfc23676a4163a3999ce26dd
           persist-credentials: false
           path: source
-      - name: Verify baseline and compile WinUI
+      - name: Verify candidate and compile WinUI
         working-directory: source
         shell: pwsh
         run: |
@@ -36,7 +36,7 @@ jobs:
           & .github/scripts/build-pr.ps1 -Flavor x64chk -Platform x64 -Configuration Debug 2>&1 |
             Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "WinUI build failed: $LASTEXITCODE" }
-      - name: Run native popup flip baseline
+      - name: Run native popup flip candidate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -62,12 +62,12 @@ jobs:
           $results | Tee-Object -FilePath results.txt
           if (($process.ExitCode -ne 0) -or ($results[-1] -ne 'DONE') -or
               (-not ($results -match '^PASS '))) {
-            throw 'Check the app log for the baseline failure or fixture error'
+            throw 'Check the app log for the candidate failure or fixture error'
           }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: popup-placement-baseline
+          name: popup-placement-candidate
           path: |
             source/build.log
             runner/repro/results.txt
