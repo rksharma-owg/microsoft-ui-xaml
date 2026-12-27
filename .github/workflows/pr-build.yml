@@ -1,0 +1,74 @@
+name: PR Build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  popup-baseline:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 105
+    env:
+      CL: /MP2
+      EXPECTED_BASE: bfb1ed6c4835fd76abc1bf667641f0ff4a18347d
+      EXPECTED_HEAD: 1ce4a4db37e8c9937bf58560df50542272d50a14
+      EXPECTED_MERGE: 65f850c3c3d453e0fb2b70aa74279e922708790f
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          path: runner
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: microsoft/microsoft-ui-xaml
+          ref: 65f850c3c3d453e0fb2b70aa74279e922708790f
+          persist-credentials: false
+          path: source
+      - name: Verify baseline and compile WinUI
+        working-directory: source
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          $parents = git cat-file -p HEAD | Select-String '^parent ' | ForEach-Object { $_.Line.Substring(7) }
+          $revision = "$actual $($parents -join ' ')"
+          $expected = "$env:EXPECTED_MERGE $env:EXPECTED_BASE $env:EXPECTED_HEAD"
+          if ($revision -ne $expected) { throw "Unexpected merge revision: $revision" }
+          Write-Host "Tested merge, target, and contribution: $revision"
+          & .github/scripts/build-pr.ps1 -Flavor x64chk -Platform x64 -Configuration Debug 2>&1 |
+            Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { throw "WinUI build failed: $LASTEXITCODE" }
+      - name: Run native popup flip baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Get-ChildItem source/PackageStore,source/BuildOutput -Recurse -File -Filter Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg |
+            Select-Object -First 1
+          if (-not $package) { throw 'WinUI component package was not produced' }
+          Get-FileHash $package.FullName
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'winui-11897-nuget'
+          Set-Location runner/repro
+          dotnet restore WinUIReview.csproj -r win-x64 -s $package.DirectoryName -s https://api.nuget.org/v3/index.json
+          if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
+          dotnet build WinUIReview.csproj -r win-x64 --no-restore
+          if ($LASTEXITCODE -ne 0) { throw 'App build failed' }
+          $app = Get-ChildItem bin -Filter WinUIReview.exe -Recurse -File |
+            Select-Object -First 1
+          if (-not $app) { throw 'Repro executable was not built' }
+          $process = Start-Process $app.FullName -PassThru
+          if (-not $process.WaitForExit(120000)) {
+            Stop-Process -Id $process.Id
+            throw 'Repro app did not exit within 120 seconds'
+          }
+          $results = Get-Content (Join-Path $app.DirectoryName results.txt)
+          $results | Tee-Object -FilePath results.txt
+          if (($process.ExitCode -ne 0) -or ($results[-1] -ne 'DONE') -or
+              (-not ($results -match '^PASS '))) {
+            throw 'Check the app log for the baseline failure or fixture error'
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: popup-placement-baseline
+          path: |
+            source/build.log
+            runner/repro/results.txt
+          retention-days: 7
