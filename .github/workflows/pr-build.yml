@@ -7,10 +7,18 @@ jobs:
   popup-api-test:
     runs-on: windows-2025-vs2026
     timeout-minutes: 120
-    name: Popup transform and default placement
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: control
+            sha: 26e66b80e750dbbca038f03674282128f61f99c6
+          - revision: candidate
+            sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
+    name: Popup validation (${{ matrix.revision }})
     env:
       CL: /MP2
-      EXPECTED_SHA: a8377902beb5d5ab421a5f210d8cfe376ff32af6
+      EXPECTED_SHA: ${{ matrix.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -18,9 +26,31 @@ jobs:
           path: runner
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: a8377902beb5d5ab421a5f210d8cfe376ff32af6
+          ref: ${{ matrix.sha }}
           persist-credentials: false
           path: source
+      - name: Install the Windows SDK required by the test solution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
+          $sdkComponent = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $installPath = & $vswhere -latest -products '*' -version '[18.0,19.0)' -property installationPath
+          if (-not $installPath) { throw 'Visual Studio 2026 is missing' }
+          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
+          if (-not $found) {
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installer 'setup.exe'))
+            foreach ($argument in @('modify', '--installPath', $installPath, '--add', $sdkComponent, '--quiet', '--norestart')) {
+              $startInfo.ArgumentList.Add($argument)
+            }
+            $process = [System.Diagnostics.Process]::Start($startInfo)
+            $process.WaitForExit()
+            if ($process.ExitCode -notin 0, 3010) { throw "Windows SDK installation failed: $($process.ExitCode)" }
+          }
+          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
+          if (-not $found) { throw 'Visual Studio did not register Windows SDK 22621' }
+          Write-Host "Verified $sdkComponent on $found"
       - name: Verify revision and build product
         id: product
         shell: pwsh
@@ -68,7 +98,7 @@ jobs:
             Pop-Location
           }
       - name: Run native popup flip candidate
-        if: steps.product.outcome == 'success' && !cancelled()
+        if: matrix.revision == 'candidate' && steps.product.outcome == 'success' && !cancelled()
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -99,7 +129,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: popup-regression
+          name: popup-regression-${{ matrix.revision }}
           path: |
             source/build.log
             source/test-build.log
