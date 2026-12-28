@@ -100,10 +100,23 @@ public sealed partial class App : Application
         await Flip(!openedAbove);
         await Flip(openedAbove);
 
-        box.IsSuggestionListOpen = false;
-        await Settle();
-        Require(input.CornerRadius == inputRadius && container.CornerRadius == popupRadius,
-            "Closing did not restore the corners.");
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        popup.Closed += OnClosed;
+        try
+        {
+            box.IsSuggestionListOpen = false;
+            await closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Require(input.CornerRadius == inputRadius && container.CornerRadius == popupRadius,
+                "The Closed event did not restore the corners.");
+            Record("Popup.Closed was delivered and both corner radii were restored.");
+        }
+        finally
+        {
+            popup.Closed -= OnClosed;
+        }
+
+        void OnClosed(object sender, object args) => closed.TrySetResult();
+
         translation.Y += 12;
         await Settle();
         Require(input.CornerRadius == inputRadius && container.CornerRadius == popupRadius,
