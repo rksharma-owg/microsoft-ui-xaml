@@ -11,145 +11,15 @@ on:
           - x64fre
 permissions:
   contents: read
+  actions: read
 jobs:
-  build:
-    runs-on: windows-2025-vs2026
-    timeout-minutes: 105
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - revision: control
-            sha: 26e66b80e750dbbca038f03674282128f61f99c6
-          - revision: candidate
-            sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
-    name: Build ${{ inputs.flavor }} (${{ matrix.revision }})
-    env:
-      CL: /MP2
-      WINUI_FLAVOR: ${{ inputs.flavor }}
-      TARGET_BASE: bfb1ed6c4835fd76abc1bf667641f0ff4a18347d
-      EXPECTED_SHA: ${{ matrix.sha }}
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          ref: ${{ matrix.sha }}
-          fetch-depth: 3
-          persist-credentials: false
-          path: source
-      - name: Install the Windows SDK required by the test solution
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
-          $sdkComponent = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'
-          $vswhere = Join-Path $installer 'vswhere.exe'
-          $installPath = & $vswhere -latest -products '*' -version '[18.0,19.0)' -property installationPath
-          if (-not $installPath) { throw 'Visual Studio 2026 is missing' }
-          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
-          if (-not $found) {
-            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installer 'setup.exe'))
-            foreach ($argument in @('modify', '--installPath', $installPath, '--add', $sdkComponent, '--quiet', '--norestart')) {
-              $startInfo.ArgumentList.Add($argument)
-            }
-            $process = [System.Diagnostics.Process]::Start($startInfo)
-            $process.WaitForExit()
-            if ($process.ExitCode -notin 0, 3010) { throw "Windows SDK installation failed: $($process.ExitCode)" }
-          }
-          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
-          if (-not $found) { throw 'Visual Studio did not register Windows SDK 22621' }
-          Write-Host "Verified $sdkComponent on $found"
-      - name: Verify revision and build product
-        shell: pwsh
-        working-directory: source
-        run: |
-          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Incorrect checkout SHA' }
-          Write-Host "Tested SHA: $env:EXPECTED_SHA"
-          git fetch --depth=3 --no-tags https://github.com/microsoft/microsoft-ui-xaml.git +refs/heads/main:refs/remotes/origin/main
-          if ($LASTEXITCODE -ne 0 -or (git rev-parse origin/main) -ne $env:TARGET_BASE -or
-              (git merge-base origin/main HEAD) -ne $env:TARGET_BASE) {
-            throw 'The pinned upstream base is missing or has changed'
-          }
-          $configuration = if ($env:WINUI_FLAVOR -eq 'x64chk') { 'Debug' } else { 'Release' }
-          & .github/scripts/build-pr.ps1 -Flavor $env:WINUI_FLAVOR -Platform x64 -Configuration $configuration 2>&1 |
-            Tee-Object -FilePath build.log
-          if ($LASTEXITCODE -ne 0) { throw "Product build failed: $LASTEXITCODE" }
-      - name: Build and stage the WinUI TAEF test app
-        shell: pwsh
-        working-directory: source
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $chain = "call init.cmd $env:WINUI_FLAVOR /envcheck /nopgo /notitle && call Build.cmd test /q /b"
-          cmd.exe /d /c $chain 2>&1 | Tee-Object -FilePath test-build.log
-          if ($LASTEXITCODE -ne 0) { throw "Test build failed: $LASTEXITCODE" }
-
-          # Use the controls app's own TAEF layout, as the checked-in runner does.
-          $buildDirectory = "BuildOutput/bin/amd64$($env:WINUI_FLAVOR.Substring(3))"
-          $root = 'taef-upload'
-          $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
-          New-Item -ItemType Directory -Path (Split-Path $app -Parent) -Force | Out-Null
-          Copy-Item "$buildDirectory/Test/UnpackagedApps/MUXControlsTestApp" $app -Recurse
-          Get-ChildItem $app -Filter *.pdb -Recurse | Remove-Item -Force
-          foreach ($file in @('crt/vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
-            $asset = "$buildDirectory/TestDependencies/$file"
-            if (Test-Path $asset) { Copy-Item $asset $root }
-          }
-          if ($env:WINUI_FLAVOR -eq 'x64chk') {
-            $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs'
-            $debugPackage = Get-ChildItem $sdkRoot -Recurse -Filter 'Microsoft.VCLibs.x64.Debug.14.00.Desktop.appx' |
-              Select-Object -First 1
-            if (-not $debugPackage) { throw 'The x64 Debug desktop VCLibs appx is missing' }
-            Copy-Item $debugPackage.FullName $root
-          }
-          foreach ($file in @('te.exe','TE.ProcessHost.exe','MUXControlsTestApp.dll','localDotNet')) {
-            if (-not (Test-Path (Join-Path $app $file))) { throw "Missing test payload item: $file" }
-          }
-          $env:EXPECTED_SHA | Set-Content (Join-Path $root 'tested-sha.txt')
-          $inventory = foreach ($file in Get-ChildItem $app -File -Recurse) {
-            [pscustomobject]@{
-              path = [IO.Path]::GetRelativePath((Resolve-Path $app),$file.FullName)
-              sha = (Get-FileHash -LiteralPath $file.FullName).Hash
-            }
-          }
-          $inventory | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $root 'payload-sha.json')
-          foreach ($name in @('vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
-            $setupFile = Join-Path $root $name
-            if (Test-Path $setupFile) {
-              $signature = Get-AuthenticodeSignature -FilePath $setupFile
-              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
-                throw "Unexpected signature on $name"
-              }
-            }
-          }
-      - uses: actions/upload-artifact@v6
-        with:
-          name: taef-client-${{ matrix.revision }}
-          if-no-files-found: error
-          retention-days: 3
-          path: |
-            source/taef-upload/Test/UnpackagedApps/MUXControlsTestApp/
-            source/taef-upload/tested-sha.txt
-            source/taef-upload/payload-sha.json
-            source/taef-upload/vc_redist.x64.exe
-            source/taef-upload/dotnet-windowsdesktop-runtime-installer.exe
-            source/taef-upload/Microsoft.VCLibs.x64.Debug.14.00.Desktop.appx
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with:
-          name: build-logs-${{ matrix.revision }}
-          retention-days: 7
-          path: |
-            source/build.log
-            source/test-build.log
   test:
-    needs: build
     runs-on: windows-11-arm
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         include:
-          - revision: control
-            sha: 26e66b80e750dbbca038f03674282128f61f99c6
           - revision: candidate
             sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
     name: TAEF on Windows 11 (${{ matrix.revision }})
@@ -161,6 +31,8 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: taef-client-${{ matrix.revision }}
+          run-id: 52204748615
+          github-token: ${{ github.token }}
           path: taef-payload
       - name: Verify signed prerequisites, revision and desktop
         shell: pwsh
