@@ -15,7 +15,7 @@ jobs:
             sha: 26e66b80e750dbbca038f03674282128f61f99c6
           - revision: candidate
             sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
-    name: Build x64 Release (${{ matrix.revision }})
+    name: Build Arm64 Release (${{ matrix.revision }})
     env:
       CL: /MP2
       EXPECTED_SHA: ${{ matrix.sha }}
@@ -53,7 +53,7 @@ jobs:
         run: |
           if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Incorrect checkout SHA' }
           Write-Host "Tested SHA: $env:EXPECTED_SHA"
-          & .github/scripts/build-pr.ps1 -Flavor x64fre -Platform x64 -Configuration Release 2>&1 |
+          & .github/scripts/build-pr.ps1 -Flavor arm64fre -Platform arm64 -Configuration Release 2>&1 |
             Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "Product build failed: $LASTEXITCODE" }
       - name: Build and stage the WinUI TAEF test app
@@ -61,12 +61,12 @@ jobs:
         working-directory: source
         run: |
           $ErrorActionPreference = 'Stop'
-          .\initrun.ps1 -Flavor x64fre .\build.cmd test /q /b /nomock 2>&1 |
+          .\initrun.ps1 -Flavor arm64fre .\build.cmd test /q /b /nomock 2>&1 |
             Tee-Object -FilePath test-build.log
           if ($LASTEXITCODE -ne 0) { throw "Test build failed: $LASTEXITCODE" }
-          .\initrun.ps1 -Flavor x64fre powershell.exe -NoProfile -File test/CreateTestPayload.ps1 -Platform x64 -Configuration fre -SkipSymbols -SkipWinUIGallery -Quiet
+          .\initrun.ps1 -Flavor arm64fre powershell.exe -NoProfile -File test/CreateTestPayload.ps1 -Platform arm64 -Configuration fre -SkipSymbols -SkipWinUIGallery -Quiet
           if ($LASTEXITCODE -ne 0) { throw "CreateTestPayload failed: $LASTEXITCODE" }
-          $root = 'TestPayload/x64fre'
+          $root = 'TestPayload/arm64fre'
           $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
           foreach ($file in @('te.exe','TE.ProcessHost.exe','MUXControlsTestApp.dll','localDotNet')) {
             if (-not (Test-Path (Join-Path $app $file))) { throw "Missing test payload item: $file" }
@@ -79,7 +79,7 @@ jobs:
             }
           }
           $inventory | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $root 'payload-sha.json')
-          foreach ($name in @('vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
+          foreach ($name in @('vc_redist.arm64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
             $setupFile = Join-Path $root $name
             if (Test-Path $setupFile) {
               $signature = Get-AuthenticodeSignature -FilePath $setupFile
@@ -90,15 +90,15 @@ jobs:
           }
       - uses: actions/upload-artifact@v6
         with:
-          name: taef-x64-release-${{ matrix.revision }}
+          name: taef-arm64-release-${{ matrix.revision }}
           if-no-files-found: error
           retention-days: 3
           path: |
-            source/TestPayload/x64fre/Test/UnpackagedApps/MUXControlsTestApp/
-            source/TestPayload/x64fre/tested-sha.txt
-            source/TestPayload/x64fre/payload-sha.json
-            source/TestPayload/x64fre/vc_redist.x64.exe
-            source/TestPayload/x64fre/dotnet-windowsdesktop-runtime-installer.exe
+            source/TestPayload/arm64fre/Test/UnpackagedApps/MUXControlsTestApp/
+            source/TestPayload/arm64fre/tested-sha.txt
+            source/TestPayload/arm64fre/payload-sha.json
+            source/TestPayload/arm64fre/vc_redist.arm64.exe
+            source/TestPayload/arm64fre/dotnet-windowsdesktop-runtime-installer.exe
       - uses: actions/upload-artifact@v6
         if: always()
         with:
@@ -119,14 +119,14 @@ jobs:
             sha: 26e66b80e750dbbca038f03674282128f61f99c6
           - revision: candidate
             sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
-    name: TAEF on Windows 11 (${{ matrix.revision }})
+    name: Native Arm64 TAEF on Windows 11 (${{ matrix.revision }})
     env:
       EXPECTED_SHA: ${{ matrix.sha }}
       TEST_REVISION: ${{ matrix.revision }}
     steps:
       - uses: actions/download-artifact@v5
         with:
-          name: taef-x64-release-${{ matrix.revision }}
+          name: taef-arm64-release-${{ matrix.revision }}
           path: taef-payload
       - name: Verify signed prerequisites, revision and desktop
         shell: pwsh
@@ -146,7 +146,7 @@ jobs:
               throw "Payload hash mismatch: $($entry.path)"
             }
           }
-          foreach ($name in @('vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
+          foreach ($name in @('vc_redist.arm64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
             $setupFile = Join-Path $root $name
             if (Test-Path $setupFile) {
               $signature = Get-AuthenticodeSignature -FilePath $setupFile
