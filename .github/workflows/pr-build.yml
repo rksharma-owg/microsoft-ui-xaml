@@ -4,9 +4,9 @@ on:
 permissions:
   contents: read
 jobs:
-  popup-api-test:
+  build:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 120
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
@@ -15,15 +15,11 @@ jobs:
             sha: 26e66b80e750dbbca038f03674282128f61f99c6
           - revision: candidate
             sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
-    name: Popup validation (${{ matrix.revision }})
+    name: Build x64 Release (${{ matrix.revision }})
     env:
       CL: /MP2
       EXPECTED_SHA: ${{ matrix.sha }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          persist-credentials: false
-          path: runner
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           ref: ${{ matrix.sha }}
@@ -52,105 +48,148 @@ jobs:
           if (-not $found) { throw 'Visual Studio did not register Windows SDK 22621' }
           Write-Host "Verified $sdkComponent on $found"
       - name: Verify revision and build product
-        id: product
         shell: pwsh
         working-directory: source
         run: |
           if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Incorrect checkout SHA' }
           Write-Host "Tested SHA: $env:EXPECTED_SHA"
-          & .github/scripts/build-pr.ps1 -Flavor x64chk -Platform x64 -Configuration Debug 2>&1 |
+          & .github/scripts/build-pr.ps1 -Flavor x64fre -Platform x64 -Configuration Release 2>&1 |
             Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "Product build failed: $LASTEXITCODE" }
-      - name: Preserve the exact standalone app package
-        uses: actions/upload-artifact@v6
-        with:
-          name: winui-package-${{ matrix.revision }}
-          path: source/PackageStore/Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build WinUI test binaries
+      - name: Build and stage the WinUI TAEF test app
         shell: pwsh
         working-directory: source
         run: |
-          .\initrun.ps1 -Flavor x64chk .\build.cmd test /q /b /nomock 2>&1 |
+          $ErrorActionPreference = 'Stop'
+          .\initrun.ps1 -Flavor x64fre .\build.cmd test /q /b /nomock 2>&1 |
             Tee-Object -FilePath test-build.log
           if ($LASTEXITCODE -ne 0) { throw "Test build failed: $LASTEXITCODE" }
-      - name: Run AutoSuggestBox runtime regression
-        shell: pwsh
-        working-directory: source
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs'
-          $dependency = Get-ChildItem $sdkRoot -Recurse -Filter Microsoft.VCLibs.x64.Debug.14.00.Desktop.appx |
-            Select-Object -First 1
-          if (-not $dependency) { throw 'Debug desktop VCLibs package not found in the Windows SDK' }
-          Add-AppxPackage -Path $dependency.FullName
-          $hostApp = Get-ChildItem BuildOutput/bin -Recurse -Filter MUXControlsTestApp.dll |
-            Where-Object { Test-Path (Join-Path $_.DirectoryName te.exe) } |
-            Select-Object -First 1
-          if (-not $hostApp) { throw 'Unpackaged test host and TAEF executable were not built' }
-          $log = Join-Path $env:GITHUB_WORKSPACE 'source/regression-tests.log'
-          Push-Location $hostApp.DirectoryName
-          try {
-            $PSNativeCommandArgumentPassing = 'Legacy'
-            $query = "@Name='*AutoSuggestBoxTests.VerifyCornerRadiusAfterPopupTransformChanges'"
-            & .\te.exe MUXControlsTestApp.dll "/select:`"$query`"" /p:SkipConsoleWindowMinimize 2>&1 |
-              Tee-Object -FilePath $log
-            $testExit = $LASTEXITCODE
-            $summary = Get-Content $log | Where-Object { $_ -match 'Summary:\s+Total=\d+' } | Select-Object -Last 1
-            if ($testExit -ne 0 -or $summary -notmatch 'Total=1,\s*Passed=1,\s*Failed=0,') {
-              throw "Expected one passing regression. Exit=$testExit Summary=$summary"
+          .\initrun.ps1 -Flavor x64fre powershell.exe -NoProfile -File test/CreateTestPayload.ps1 -Platform x64 -Configuration fre -SkipSymbols -SkipWinUIGallery -Quiet
+          if ($LASTEXITCODE -ne 0) { throw "CreateTestPayload failed: $LASTEXITCODE" }
+          $root = 'TestPayload/x64fre'
+          $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
+          foreach ($file in @('te.exe','TE.ProcessHost.exe','MUXControlsTestApp.dll','localDotNet')) {
+            if (-not (Test-Path (Join-Path $app $file))) { throw "Missing test payload item: $file" }
+          }
+          $env:EXPECTED_SHA | Set-Content (Join-Path $root 'tested-sha.txt')
+          $inventory = foreach ($file in Get-ChildItem $app -File -Recurse) {
+            [pscustomobject]@{
+              path = [IO.Path]::GetRelativePath((Resolve-Path $app),$file.FullName)
+              sha = (Get-FileHash -LiteralPath $file.FullName).Hash
             }
-          } finally {
-            Pop-Location
           }
-      - name: Run native popup flip candidate
-        if: matrix.revision == 'candidate' && steps.product.outcome == 'success' && !cancelled()
+          $inventory | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $root 'payload-sha.json')
+          foreach ($name in @('vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
+            $setupFile = Join-Path $root $name
+            if (Test-Path $setupFile) {
+              $signature = Get-AuthenticodeSignature -FilePath $setupFile
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
+                throw "Unexpected signature on $name"
+              }
+            }
+          }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: taef-x64-release-${{ matrix.revision }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            source/TestPayload/x64fre/Test/UnpackagedApps/MUXControlsTestApp/
+            source/TestPayload/x64fre/tested-sha.txt
+            source/TestPayload/x64fre/payload-sha.json
+            source/TestPayload/x64fre/vc_redist.x64.exe
+            source/TestPayload/x64fre/dotnet-windowsdesktop-runtime-installer.exe
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: build-logs-${{ matrix.revision }}
+          retention-days: 7
+          path: |
+            source/build.log
+            source/test-build.log
+  test:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: control
+            sha: 26e66b80e750dbbca038f03674282128f61f99c6
+          - revision: candidate
+            sha: a8377902beb5d5ab421a5f210d8cfe376ff32af6
+    name: TAEF on Windows 11 (${{ matrix.revision }})
+    env:
+      EXPECTED_SHA: ${{ matrix.sha }}
+      TEST_REVISION: ${{ matrix.revision }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: taef-x64-release-${{ matrix.revision }}
+          path: taef-payload
+      - name: Verify signed prerequisites, revision and desktop
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $package = Get-ChildItem source/PackageStore,source/BuildOutput -Recurse -File -Filter Microsoft.WindowsAppSDK.WinUI.3.0.0-dev.nupkg |
-            Select-Object -First 1
-          if (-not $package) { throw 'WinUI component package was not produced' }
-          Get-FileHash $package.FullName
-          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'winui-11897-nuget'
-          Set-Location runner/repro
-          $localFeed = [System.Security.SecurityElement]::Escape($package.DirectoryName)
-          @"
-          <?xml version="1.0" encoding="utf-8"?>
-          <configuration>
-            <packageSources>
-              <clear />
-              <add key="local-winui" value="$localFeed" />
-              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
-            </packageSources>
-          </configuration>
-          "@ | Set-Content -Path NuGet.Config -Encoding utf8
-          dotnet restore WinUIReview.csproj -r win-x64 -p:Platform=x64 --configfile NuGet.Config
-          if ($LASTEXITCODE -ne 0) { throw 'Restore failed' }
-          dotnet build WinUIReview.csproj -r win-x64 -p:Platform=x64 --no-restore
-          if ($LASTEXITCODE -ne 0) { throw 'App build failed' }
-          $app = Get-ChildItem bin -Filter WinUIReview.exe -Recurse -File |
-            Select-Object -First 1
-          if (-not $app) { throw 'Repro executable was not built' }
-          $process = Start-Process $app.FullName -PassThru
-          if (-not $process.WaitForExit(120000)) {
-            Stop-Process -Id $process.Id
-            throw 'Repro app did not exit within 120 seconds'
+          $root = Resolve-Path 'taef-payload'
+          if ((Get-Content "$root/tested-sha.txt" -Raw).Trim() -ne $env:EXPECTED_SHA) { throw 'Incorrect payload revision' }
+          Write-Host "Tested SHA: $env:EXPECTED_SHA"
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "$($os.Caption) build $($os.BuildNumber), machine $([Runtime.InteropServices.RuntimeInformation]::OSArchitecture), session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          if ($os.Caption -notlike '*Windows 11*' -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
+            throw 'An interactive Windows 11 desktop is required'
           }
-          $results = Get-Content (Join-Path $app.DirectoryName results.txt)
-          $results | Tee-Object -FilePath results.txt
-          if (($process.ExitCode -ne 0) -or ($results[-1] -ne 'DONE') -or
-              (-not ($results -match '^PASS '))) {
-            throw 'Check the app log for the candidate failure or fixture error'
+          $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
+          foreach ($entry in (Get-Content "$root/payload-sha.json" -Raw | ConvertFrom-Json)) {
+            if ((Get-FileHash -LiteralPath (Join-Path $app $entry.path)).Hash -ne $entry.sha) {
+              throw "Payload hash mismatch: $($entry.path)"
+            }
+          }
+          foreach ($name in @('vc_redist.x64.exe','dotnet-windowsdesktop-runtime-installer.exe')) {
+            $setupFile = Join-Path $root $name
+            if (Test-Path $setupFile) {
+              $signature = Get-AuthenticodeSignature -FilePath $setupFile
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
+                throw "Unexpected signature on $name"
+              }
+              $setup = Start-Process $setupFile -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru
+              if ($setup.ExitCode -notin 0, 1638, 3010) { throw "$name returned $($setup.ExitCode)" }
+            }
+          }
+      - name: Discover and execute the exact TAEF regression
+        shell: pwsh
+        working-directory: taef-payload/Test/UnpackagedApps/MUXControlsTestApp
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'Microsoft.UI.Xaml.Tests.MUXControls.ApiTests.AutoSuggestBoxTests.VerifyCornerRadiusAfterPopupTransformChanges'
+          $PSNativeCommandArgumentPassing = 'Legacy'
+          $select = "/select:`"@Name='$name'`""
+          $log = Join-Path $env:GITHUB_WORKSPACE 'taef-results.txt'
+          .\te.exe MUXControlsTestApp.dll $select /list |
+            Tee-Object -FilePath "$env:GITHUB_WORKSPACE/taef-discovery.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'TAEF discovery failed' }
+          if (-not (Select-String -LiteralPath "$env:GITHUB_WORKSPACE/taef-discovery.txt" -SimpleMatch $name)) {
+            throw 'The exact regression was not discovered'
+          }
+          .\te.exe MUXControlsTestApp.dll $select /p:SkipConsoleWindowMinimize 2>&1 |
+            Tee-Object -FilePath $log
+          $taefStatus = $LASTEXITCODE
+          $summary = Get-Content $log | Where-Object { $_ -match 'Summary:\s+Total=\d+' } | Select-Object -Last 1
+          if ($env:TEST_REVISION -eq 'control') {
+            if ($taefStatus -eq 0 -or $summary -notmatch 'Total=1,\s*Passed=0,\s*Failed=1,\s*Blocked=0,' -or
+                -not (Select-String -LiteralPath $log -Pattern 'should have square corners on the')) {
+              throw "Control did not fail at the regression assertion. Exit=$taefStatus Summary=$summary"
+            }
+            Write-Host 'Control reproduced the corner assertion failure'
+          } elseif ($taefStatus -ne 0 -or $summary -notmatch 'Total=1,\s*Passed=1,\s*Failed=0,\s*Blocked=0,') {
+            throw "Candidate did not pass the regression. Exit=$taefStatus Summary=$summary"
           }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: popup-regression-${{ matrix.revision }}
+          name: taef-results-${{ matrix.revision }}
           path: |
-            source/build.log
-            source/test-build.log
-            source/regression-tests.log
-            runner/repro/results.txt
+            taef-discovery.txt
+            taef-results.txt
           retention-days: 7
