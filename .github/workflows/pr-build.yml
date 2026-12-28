@@ -1,11 +1,19 @@
 name: PR Build
 on:
   workflow_dispatch:
+    inputs:
+      revision:
+        description: Compiled source revision
+        required: true
+        type: choice
+        options:
+          - control
+          - candidate
 permissions:
   contents: read
   actions: read
 jobs:
-  default-template-control:
+  default-template-offset:
     runs-on: windows-2025-vs2026
     timeout-minutes: 15
     steps:
@@ -13,14 +21,14 @@ jobs:
         with:
           persist-credentials: false
           path: runner
-      - name: Download compiled control package
+      - name: Download compiled WinUI package
         uses: actions/download-artifact@v5
         with:
-          name: winui-package-control
+          name: winui-package-${{ inputs.revision }}
           run-id: 52189223402
           github-token: ${{ github.token }}
           path: source/PackageStore
-      - name: Run native popup flip control
+      - name: Verify the default popup offset
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -57,11 +65,11 @@ jobs:
           $results | Tee-Object -FilePath results.txt
           if (($process.ExitCode -ne 0) -or ($results[-1] -ne 'DONE') -or
               (-not ($results -match '^PASS '))) {
-            throw 'Check the app log for the control failure or fixture error'
+            throw 'Check the app log for the popup failure or fixture error'
           }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: popup-default-control
+          name: popup-offset-${{ inputs.revision }}
           path: runner/repro/results.txt
           retention-days: 7

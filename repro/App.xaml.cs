@@ -1,4 +1,3 @@
-using System.Collections.ObjectModel;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -24,7 +23,7 @@ public sealed partial class App : Application
         window.Content = root;
         window.Activate();
         await Settle();
-        await Run("11897 placement flip without changing the suggestions size", TestPopupCorners);
+        await Run("11897 default popup offset moves without resizing", TestPopupCorners);
         File.AppendAllText(log, "DONE" + Environment.NewLine);
         Exit();
     }
@@ -50,7 +49,7 @@ public sealed partial class App : Application
         const int width = 420;
         const int height = 190;
         appWindow.MoveAndResize(new RectInt32(area.X + 40, area.Y + 30, width, height));
-        var suggestions = new ObservableCollection<string>(Enumerable.Range(1, 20).Select(i => $"Item {i}"));
+        var suggestions = Enumerable.Range(1, 20).Select(i => $"Item {i}").ToArray();
         var box = new AutoSuggestBox
         {
             CornerRadius = new CornerRadius(8),
@@ -77,19 +76,23 @@ public sealed partial class App : Application
         Require(input.CornerRadius.TopLeft > 0 && input.CornerRadius.BottomLeft == 0,
             "Downward popup corner control failed.");
         var initial = new Size(container.ActualWidth, container.ActualHeight);
-        var updates = 0;
-        container.LayoutUpdated += (_, _) => updates++;
-        appWindow.Move(new PointInt32(area.X + 40, area.Y + area.Height - height - 20));
-        await Settle();
-        // Request native placement again while the list is already at its maximum height.
-        suggestions.Add("Another item");
+        var previousOffset = popup.VerticalOffset;
+        // Exercise the default template's native placement property directly.
+        popup.VerticalOffset -= 160;
         await Settle();
         var dy = container.TransformToVisual(input).TransformPoint(new Point()).Y;
-        Record($"Popup displacement={dy}, layout events={updates}, old size={initial}, new size={container.ActualWidth}x{container.ActualHeight}");
+        Record($"Popup displacement={dy}, old size={initial}, new size={container.ActualWidth}x{container.ActualHeight}");
         Require(box.IsSuggestionListOpen && dy < 0 && initial == new Size(container.ActualWidth, container.ActualHeight),
-            "Fixture did not flip an open popup with unchanged dimensions.");
+            "The native offset did not flip the open popup with unchanged dimensions.");
         Require(input.CornerRadius.TopLeft == 0 && input.CornerRadius.BottomLeft > 0,
             $"Upward popup still has downward corners: {input.CornerRadius}.");
+
+        popup.VerticalOffset = previousOffset;
+        await Settle();
+        Require(container.TransformToVisual(input).TransformPoint(new Point()).Y >= 0,
+            "Restoring the offset did not move the open popup down.");
+        Require(input.CornerRadius.TopLeft > 0 && input.CornerRadius.BottomLeft == 0,
+            "Returning to downward placement did not update the corners.");
 
         box.IsSuggestionListOpen = false;
         await Settle();
