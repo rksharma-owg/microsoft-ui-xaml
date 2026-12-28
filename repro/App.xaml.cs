@@ -1,6 +1,8 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -23,7 +25,7 @@ public sealed partial class App : Application
         window.Content = root;
         window.Activate();
         await Settle();
-        await Run("11897 default popup offset moves without resizing", TestPopupCorners);
+        await Run("11897 transform-only popup flip without resizing", TestPopupCorners);
         File.AppendAllText(log, "DONE" + Environment.NewLine);
         Exit();
     }
@@ -47,17 +49,35 @@ public sealed partial class App : Application
         var appWindow = window.AppWindow;
         var area = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         const int width = 420;
-        const int height = 190;
+        const int height = 340;
         appWindow.MoveAndResize(new RectInt32(area.X + 40, area.Y + 30, width, height));
-        var suggestions = Enumerable.Range(1, 20).Select(i => $"Item {i}").ToArray();
+        var inputRadius = new CornerRadius(8);
+        var popupRadius = new CornerRadius(6);
         var box = new AutoSuggestBox
         {
-            CornerRadius = new CornerRadius(8),
-            ItemsSource = suggestions,
-            MaxSuggestionListHeight = 120,
-            Width = 260,
-            VerticalAlignment = VerticalAlignment.Center
+            CornerRadius = inputRadius,
+            Width = 240,
+            VerticalAlignment = VerticalAlignment.Center,
+            ItemsSource = new[] { "One", "Two" },
+            Template = (ControlTemplate)XamlReader.Load(@"
+                        <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                                         xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
+                                         TargetType='AutoSuggestBox'>
+                            <Grid x:Name='LayoutRoot'>
+                                <TextBox x:Name='TextBox' CornerRadius='{TemplateBinding CornerRadius}'/>
+                                <Popup x:Name='SuggestionsPopup'>
+                                    <Border x:Name='SuggestionsContainer' Height='80'>
+                                        <Border.RenderTransform>
+                                            <TranslateTransform x:Name='UpwardTransform'/>
+                                        </Border.RenderTransform>
+                                        <ListView x:Name='SuggestionsList'/>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                        </ControlTemplate>")
         };
+        box.Resources["OverlayCornerRadius"] = popupRadius;
+        AutoSuggestBoxHelper.SetKeepInteriorCornersSquare(box, true);
         root.Children.Add(box);
         await Settle();
         box.Focus(FocusState.Programmatic);
@@ -71,32 +91,52 @@ public sealed partial class App : Application
         Require(textbox is not null && border is not null, "Could not find the popup and input template parts.");
         var input = textbox!;
         var container = border!;
-        Require(container.TransformToVisual(input).TransformPoint(new Point()).Y >= 0,
-            "Fixture did not start with a downward popup.");
-        Require(input.CornerRadius.TopLeft > 0 && input.CornerRadius.BottomLeft == 0,
-            "Downward popup corner control failed.");
+        var translation = (TranslateTransform)container.RenderTransform;
         var initial = new Size(container.ActualWidth, container.ActualHeight);
-        var previousOffset = popup.VerticalOffset;
-        // Exercise the default template's native placement property directly.
-        popup.VerticalOffset -= 160;
-        await Settle();
-        var dy = container.TransformToVisual(input).TransformPoint(new Point()).Y;
-        Record($"Popup displacement={dy}, old size={initial}, new size={container.ActualWidth}x{container.ActualHeight}");
-        Require(box.IsSuggestionListOpen && dy < 0 && initial == new Size(container.ActualWidth, container.ActualHeight),
-            "The native offset did not flip the open popup with unchanged dimensions.");
-        Require(input.CornerRadius.TopLeft == 0 && input.CornerRadius.BottomLeft > 0,
-            $"Upward popup still has downward corners: {input.CornerRadius}.");
+        Require(initial.Width > 0 && initial.Height > 0, "Popup has no measured size.");
+        var openedAbove = RelativeY() < 0;
+        CheckCorners(openedAbove, "initial opening");
 
-        popup.VerticalOffset = previousOffset;
-        await Settle();
-        Require(container.TransformToVisual(input).TransformPoint(new Point()).Y >= 0,
-            "Restoring the offset did not move the open popup down.");
-        Require(input.CornerRadius.TopLeft > 0 && input.CornerRadius.BottomLeft == 0,
-            "Returning to downward placement did not update the corners.");
+        await Flip(!openedAbove);
+        await Flip(openedAbove);
 
         box.IsSuggestionListOpen = false;
         await Settle();
-        Require(input.CornerRadius == new CornerRadius(8), "Closing did not restore the input corners.");
+        Require(input.CornerRadius == inputRadius && container.CornerRadius == popupRadius,
+            "Closing did not restore the corners.");
+        translation.Y += 12;
+        await Settle();
+        Require(input.CornerRadius == inputRadius && container.CornerRadius == popupRadius,
+            "A transform change on the closed popup changed the restored corners.");
+
+        box.IsSuggestionListOpen = true;
+        await Settle();
+        var reopenedAbove = RelativeY() < 0;
+        CheckCorners(reopenedAbove, "reopening");
+        await Flip(!reopenedAbove);
+        box.IsSuggestionListOpen = false;
+
+        double RelativeY() => container.TransformToVisual(input).TransformPoint(new Point()).Y;
+
+        async Task Flip(bool above)
+        {
+            translation.Y += (above ? -100 : 40) - RelativeY();
+            await Settle();
+            var displacement = RelativeY();
+            var size = new Size(container.ActualWidth, container.ActualHeight);
+            Record($"Transform flip: relative Y={displacement}, size={size}, input={input.CornerRadius}, border={container.CornerRadius}");
+            Require(box.IsSuggestionListOpen && (displacement < 0) == above && size == initial,
+                "The test did not flip the open popup at its original size.");
+            CheckCorners(above, "transform flip");
+        }
+
+        void CheckCorners(bool above, string stage)
+        {
+            var expectedInput = above ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(8, 8, 0, 0);
+            var expectedPopup = above ? new CornerRadius(6, 6, 0, 0) : new CornerRadius(0, 0, 6, 6);
+            Require(input.CornerRadius == expectedInput && container.CornerRadius == expectedPopup,
+                $"Unexpected corners after {stage}: input={input.CornerRadius}, popup={container.CornerRadius}.");
+        }
     }
 
     private static T? Descendant<T>(DependencyObject? parent, string name) where T : FrameworkElement

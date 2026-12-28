@@ -13,7 +13,7 @@ permissions:
   contents: read
   actions: read
 jobs:
-  default-template-offset:
+  transform-template-offset:
     runs-on: windows-2025-vs2026
     timeout-minutes: 15
     steps:
@@ -28,7 +28,7 @@ jobs:
           run-id: 52189223402
           github-token: ${{ github.token }}
           path: source/PackageStore
-      - name: Verify the default popup offset
+      - name: Verify the popup render transform
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -70,6 +70,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: popup-offset-${{ inputs.revision }}
+          name: popup-transform-${{ inputs.revision }}
           path: runner/repro/results.txt
           retention-days: 7
