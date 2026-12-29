@@ -1,113 +1,230 @@
-# PR build (OSS). Product-only compile gate; tests and signing run in internal ADO.
-
 name: PR Build
-
 on:
-  pull_request:
-    branches:
-      - main
-      - winui3/main
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE.md'
-      - '.github/policies/**'
-      - 'LICENSE'
-      - 'NOTICE.md'
-      - 'PRIVACY.md'
-      - 'privacy.md'
-      - 'SECURITY.md'
-      - 'CODE_OF_CONDUCT.md'
-      - 'CONTRIBUTING.md'
-      - 'CONTRIBUTING_feedback_and_requests.md'
-  workflow_dispatch: {}
-
-concurrency:
-  group: pr-build-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+  workflow_dispatch:
+    inputs:
+      flavor:
+        description: WinUI build configuration
+        required: true
+        type: choice
+        options:
+          - x64chk
+          - arm64chk
 permissions:
   contents: read
-
-env:
-  DISABLE_PR_BUILD_MATRIX_VALIDATION: 'true'
-
 jobs:
   build:
-    name: Build (${{ matrix.flavor }})
-    runs-on: windows-2022
-    timeout-minutes: 120
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 105
     strategy:
       fail-fast: false
       matrix:
         include:
-          - flavor: x86chk
-            platform: x86
-            configuration: Debug
-          - flavor: x86fre
-            platform: x86
-            configuration: Release
-          - flavor: x64chk
-            platform: x64
-            configuration: Debug
-          - flavor: x64fre
-            platform: x64
-            configuration: Release
-          - flavor: arm64chk
-            platform: arm64
-            configuration: Debug
-          - flavor: arm64fre
-            platform: arm64
-            configuration: Release
+          - revision: candidate
+            sha: 0652ea3e5d0bf5f9c095705251b35280c397bc80
+    name: Build ${{ inputs.flavor }} (${{ matrix.revision }})
     env:
-      WINUI_INIT_FLAVOR: ${{ matrix.flavor }}
-      WINUI_BUILD_PLATFORM: ${{ matrix.platform }}
-      WINUI_BUILD_CONFIGURATION: ${{ matrix.configuration }}
-      BuildPlatform: ${{ matrix.platform }}
-      NUGET_PACKAGES: ${{ github.workspace }}\packages
-      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
-      DOTNET_NOLOGO: '1'
-      # Cap CL.exe parallelism: hosted runner has 2 vCPUs; default /m:4 OOMs (C1076).
-      CL: '/MP2'
-
+      CL: /MP2
+      WINUI_FLAVOR: ${{ inputs.flavor }}
+      TARGET_BASE: 76e3bc4a30d40f2751eb0d5280a5694b170269b9
+      EXPECTED_SHA: ${{ matrix.sha }}
+      CONTRIBUTION_SHA: a189c20477380c7062daa998364245bf79611f5a
     steps:
-      - name: Skip disabled PR Build validation
-        if: env.DISABLE_PR_BUILD_MATRIX_VALIDATION == 'true'
-        shell: pwsh
-        run: Write-Host "PR Build matrix validation is disabled by DISABLE_PR_BUILD_MATRIX_VALIDATION."
-
-      - name: Checkout
-        if: env.DISABLE_PR_BUILD_MATRIX_VALIDATION != 'true'
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          fetch-depth: 1
-          show-progress: false
-
-      - name: Initialize build environment and build
-        if: env.DISABLE_PR_BUILD_MATRIX_VALIDATION != 'true'
+          ref: ${{ matrix.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          path: source
+      - name: Install the Windows SDK required by the test solution
         shell: pwsh
         run: |
-          & "${{ github.workspace }}/.github/scripts/build-pr.ps1" `
-            -Flavor $env:WINUI_INIT_FLAVOR `
-            -Platform $env:WINUI_BUILD_PLATFORM `
-            -Configuration $env:WINUI_BUILD_CONFIGURATION
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer'
+          $sdkComponent = 'Microsoft.VisualStudio.Component.Windows11SDK.22621'
+          $vswhere = Join-Path $installer 'vswhere.exe'
+          $installPath = & $vswhere -latest -products '*' -version '[18.0,19.0)' -property installationPath
+          if (-not $installPath) { throw 'Visual Studio 2026 is missing' }
+          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
+          if (-not $found) {
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $installer 'setup.exe'))
+            foreach ($argument in @('modify', '--installPath', $installPath, '--add', $sdkComponent, '--quiet', '--norestart')) {
+              $startInfo.ArgumentList.Add($argument)
+            }
+            $process = [System.Diagnostics.Process]::Start($startInfo)
+            $process.WaitForExit()
+            if ($process.ExitCode -notin 0, 3010) { throw "Windows SDK installation failed: $($process.ExitCode)" }
+          }
+          $found = & $vswhere -latest -products '*' -version '[18.0,19.0)' -requires $sdkComponent -property installationPath
+          if (-not $found) { throw 'Visual Studio did not register Windows SDK 22621' }
+          Write-Host "Verified $sdkComponent on $found"
+      - name: Verify revision and build product
+        shell: pwsh
+        working-directory: source
+        run: |
+          if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Incorrect checkout SHA' }
+          Write-Host "Tested SHA: $env:EXPECTED_SHA"
+          if ((git rev-parse HEAD^1) -ne $env:TARGET_BASE -or
+              (git rev-parse HEAD^2) -ne $env:CONTRIBUTION_SHA) {
+            throw 'The merge parents do not match the verified base and contribution'
+          }
+          Write-Host "Target base: $env:TARGET_BASE"
+          Write-Host "Contribution SHA: $env:CONTRIBUTION_SHA"
+          $configuration = if ($env:WINUI_FLAVOR.EndsWith('chk')) { 'Debug' } else { 'Release' }
+          $platform = if ($env:WINUI_FLAVOR -eq "arm64chk") { "arm64" } else { "x64" }
+          & .github/scripts/build-pr.ps1 -Flavor $env:WINUI_FLAVOR -Platform $platform -Configuration $configuration 2>&1 |
+            Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { throw "Product build failed: $LASTEXITCODE" }
+      - name: Build and stage the WinUI TAEF test app
+        shell: pwsh
+        working-directory: source
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $chain = "call init.cmd $env:WINUI_FLAVOR /envcheck /nopgo /notitle && call Build.cmd test /q /b"
+          cmd.exe /d /c $chain 2>&1 | Tee-Object -FilePath test-build.log
+          if ($LASTEXITCODE -ne 0) { throw "Test build failed: $LASTEXITCODE" }
 
-      - name: Upload MSBuild binlogs
-        if: failure() && env.DISABLE_PR_BUILD_MATRIX_VALIDATION != 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+          # Use the controls app's own TAEF layout, as the checked-in runner does.
+          $buildDirectory = if ($env:WINUI_FLAVOR -eq "arm64chk") { "BuildOutput/bin/arm64chk" } else { "BuildOutput/bin/amd64chk" }
+          $runtimeArch = if ($env:WINUI_FLAVOR -eq "arm64chk") { "arm64" } else { "x64" }
+          $root = 'taef-upload'
+          $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
+          New-Item -ItemType Directory -Path (Split-Path $app -Parent) -Force | Out-Null
+          Copy-Item "$buildDirectory/Test/UnpackagedApps/MUXControlsTestApp" $app -Recurse
+          Get-ChildItem $app -Filter *.pdb -Recurse | Remove-Item -Force
+          foreach ($file in @("crt/vc_redist.$runtimeArch.exe",'dotnet-windowsdesktop-runtime-installer.exe')) {
+            $asset = "$buildDirectory/TestDependencies/$file"
+            if (Test-Path $asset) { Copy-Item $asset $root }
+          }
+          if ($env:WINUI_FLAVOR.EndsWith('chk')) {
+            $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Microsoft SDKs'
+            $debugPackage = Get-ChildItem $sdkRoot -Recurse -Filter "Microsoft.VCLibs.$runtimeArch.Debug.14.00.Desktop.appx" |
+              Select-Object -First 1
+            if (-not $debugPackage) { throw "The $runtimeArch Debug desktop VCLibs appx is missing" }
+            Copy-Item $debugPackage.FullName $root
+          }
+          foreach ($file in @('te.exe','TE.ProcessHost.exe','MUXControlsTestApp.dll','localDotNet')) {
+            if (-not (Test-Path (Join-Path $app $file))) { throw "Missing test payload item: $file" }
+          }
+          $env:EXPECTED_SHA | Set-Content (Join-Path $root 'tested-sha.txt')
+          $inventory = foreach ($file in Get-ChildItem $app -File -Recurse) {
+            [pscustomobject]@{
+              path = [IO.Path]::GetRelativePath((Resolve-Path $app),$file.FullName)
+              sha = (Get-FileHash -LiteralPath $file.FullName).Hash
+            }
+          }
+          $inventory | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $root 'payload-sha.json')
+          foreach ($name in @("vc_redist.$runtimeArch.exe",'dotnet-windowsdesktop-runtime-installer.exe')) {
+            $setupFile = Join-Path $root $name
+            if (Test-Path $setupFile) {
+              $signature = Get-AuthenticodeSignature -FilePath $setupFile
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
+                throw "Unexpected signature on $name"
+              }
+            }
+          }
+      - uses: actions/upload-artifact@v6
         with:
-          name: binlogs-${{ matrix.flavor }}
-          path: BuildOutput/**/*.binlog
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Upload product runtime payload
-        if: env.DISABLE_PR_BUILD_MATRIX_VALIDATION != 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        with:
-          name: winui-product-${{ matrix.flavor }}
+          name: taef-client-${{ matrix.revision }}
+          if-no-files-found: error
+          retention-days: 3
           path: |
-            BuildOutput/packaging/${{ matrix.configuration }}/runtimes-framework/win-${{ matrix.platform }}/**
-          if-no-files-found: warn
+            source/taef-upload/Test/UnpackagedApps/MUXControlsTestApp/
+            source/taef-upload/tested-sha.txt
+            source/taef-upload/payload-sha.json
+            source/taef-upload/vc_redist.*.exe
+            source/taef-upload/dotnet-windowsdesktop-runtime-installer.exe
+            source/taef-upload/Microsoft.VCLibs.*.Debug.14.00.Desktop.appx
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: build-logs-${{ matrix.revision }}
+          retention-days: 7
+          path: |
+            source/build.log
+            source/test-build.log
+  test:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: candidate
+            sha: 0652ea3e5d0bf5f9c095705251b35280c397bc80
+    name: TAEF on Windows 11 (${{ matrix.revision }})
+    env:
+      EXPECTED_SHA: ${{ matrix.sha }}
+      TEST_REVISION: ${{ matrix.revision }}
+      WINUI_FLAVOR: ${{ inputs.flavor }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: taef-client-${{ matrix.revision }}
+          path: taef-payload
+      - name: Verify signed prerequisites, revision and desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Resolve-Path 'taef-payload'
+          if ((Get-Content "$root/tested-sha.txt" -Raw).Trim() -ne $env:EXPECTED_SHA) { throw 'Incorrect payload revision' }
+          Write-Host "Tested SHA: $env:EXPECTED_SHA"
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "$($os.Caption) build $($os.BuildNumber), machine $([Runtime.InteropServices.RuntimeInformation]::OSArchitecture), session $([Diagnostics.Process]::GetCurrentProcess().SessionId)"
+          if ($os.Caption -notlike '*Windows 11*' -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) {
+            throw 'An interactive Windows 11 desktop is required'
+          }
+          $runtimeArch = if ($env:WINUI_FLAVOR -eq "arm64chk") { "arm64" } else { "x64" }
+          if ($env:WINUI_FLAVOR.EndsWith('chk')) {
+            $debugPackage = Join-Path $root "Microsoft.VCLibs.$runtimeArch.Debug.14.00.Desktop.appx"
+            Add-AppxPackage -Path $debugPackage
+          }
+          $app = Join-Path $root 'Test/UnpackagedApps/MUXControlsTestApp'
+          foreach ($entry in (Get-Content "$root/payload-sha.json" -Raw | ConvertFrom-Json)) {
+            if ((Get-FileHash -LiteralPath (Join-Path $app $entry.path)).Hash -ne $entry.sha) {
+              throw "Payload hash mismatch: $($entry.path)"
+            }
+          }
+          foreach ($name in @("vc_redist.$runtimeArch.exe",'dotnet-windowsdesktop-runtime-installer.exe')) {
+            $setupFile = Join-Path $root $name
+            if (Test-Path $setupFile) {
+              $signature = Get-AuthenticodeSignature -FilePath $setupFile
+              if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(,|$)') {
+                throw "Unexpected signature on $name"
+              }
+              $setup = Start-Process $setupFile -ArgumentList '/install','/quiet','/norestart' -Wait -PassThru
+              if ($setup.ExitCode -notin 0, 1638, 3010) { throw "$name returned $($setup.ExitCode)" }
+            }
+          }
+      - name: Discover and execute the exact TAEF regression
+        shell: pwsh
+        working-directory: taef-payload/Test/UnpackagedApps/MUXControlsTestApp
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandArgumentPassing = 'Legacy'
+          $testClass = 'Microsoft.UI.Xaml.Tests.MUXControls.ApiTests.AutoSuggestBoxTests'
+          $methods = @('VerifyCornerRadiusAfterPopupTransformChanges', 'VerifyCornerRadiusAfterDefaultPopupOffsetChanges')
+          foreach ($method in $methods) {
+            $name = "$testClass.$method"
+            $select = "/select:`"@Name='$name'`""
+            $discovery = Join-Path $env:GITHUB_WORKSPACE "taef-discovery-$method.txt"
+            $log = Join-Path $env:GITHUB_WORKSPACE "taef-results-$method.txt"
+            .\te.exe MUXControlsTestApp.dll $select /list | Tee-Object -FilePath $discovery
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -LiteralPath $discovery -SimpleMatch $name)) {
+              throw "TAEF discovery failed for $name"
+            }
+            .\te.exe MUXControlsTestApp.dll $select /p:SkipConsoleWindowMinimize 2>&1 | Tee-Object -FilePath $log
+            $taefStatus = $LASTEXITCODE
+            $summary = Get-Content $log | Where-Object { $_ -match 'Summary:\s+Total=\d+' } | Select-Object -Last 1
+            if ($taefStatus -ne 0 -or $summary -notmatch 'Total=1,\s*Passed=1,\s*Failed=0,\s*Blocked=0,') {
+              throw "TAEF failed for $name. Exit=$taefStatus Summary=$summary"
+            }
+          }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: taef-results-${{ matrix.revision }}
+          path: |
+            taef-discovery-*.txt
+            taef-results-*.txt
           retention-days: 7
