@@ -62,6 +62,17 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
         [TestMethod]
         public void VerifyCornerRadiusAfterPopupTransformChanges()
         {
+            VerifyCornerRadiusAfterPopupPlacementChanges(useDefaultTemplate: false);
+        }
+
+        [TestMethod]
+        public void VerifyCornerRadiusAfterDefaultPopupOffsetChanges()
+        {
+            VerifyCornerRadiusAfterPopupPlacementChanges(useDefaultTemplate: true);
+        }
+
+        private void VerifyCornerRadiusAfterPopupPlacementChanges(bool useDefaultTemplate)
+        {
             AutoSuggestBox autoSuggestBox = null;
             TextBox textBox = null;
             Popup popup = null;
@@ -78,7 +89,10 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                     CornerRadius = inputRadius,
                     Width = 240,
                     ItemsSource = new[] { "One", "Two" },
-                    Template = (ControlTemplate)XamlReader.Load(@"
+                };
+                if (!useDefaultTemplate)
+                {
+                    autoSuggestBox.Template = (ControlTemplate)XamlReader.Load(@"
                         <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
                                          xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'
                                          TargetType='AutoSuggestBox'>
@@ -93,8 +107,8 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                                     </Border>
                                 </Popup>
                             </Grid>
-                        </ControlTemplate>")
-                };
+                        </ControlTemplate>");
+                }
                 autoSuggestBox.Resources["OverlayCornerRadius"] = popupRadius;
                 AutoSuggestBoxHelper.SetKeepInteriorCornersSquare(autoSuggestBox, true);
             });
@@ -115,7 +129,7 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                 openedAbove = PopupRelativeY() < 0;
                 VerifyPopupPlacement(openedAbove);
 
-                // Set the same transform that native popup placement updates.
+                // Move the popup using the property native placement updates for this template.
                 MovePopupTo(openedAbove ? 40 : -120);
             });
             RunOnUIThread.WaitForTick();
@@ -153,8 +167,16 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
 
             void MovePopupTo(double y)
             {
-                var transform = (TranslateTransform)popupBorder.RenderTransform;
-                transform.Y += y - PopupRelativeY();
+                var offset = y - PopupRelativeY();
+                if (useDefaultTemplate)
+                {
+                    popup.VerticalOffset += offset;
+                }
+                else
+                {
+                    var transform = (TranslateTransform)popupBorder.RenderTransform;
+                    transform.Y += offset;
+                }
             }
 
             double PopupRelativeY() => popupBorder.TransformToVisual(textBox).TransformPoint(new Point()).Y;
