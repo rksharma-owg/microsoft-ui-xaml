@@ -20,12 +20,12 @@ jobs:
       matrix:
         include:
           - revision: candidate
-            sha: 705a0deebda4c32d60ca263fa711fe17372ceaaa
+            sha: cdec714ab85209a08aabc929fc18864482e55acd
     name: Build ${{ inputs.flavor }} (${{ matrix.revision }})
     env:
       CL: /MP2
       WINUI_FLAVOR: ${{ inputs.flavor }}
-      TARGET_BASE: 76e3bc4a30d40f2751eb0d5280a5694b170269b9
+      TARGET_BASE: 11d6384c7cc75f89b54cf1f55bfda3fe7e2cdd73
       EXPECTED_SHA: ${{ matrix.sha }}
       CONTRIBUTION_SHA: 595988d6ec90edc2a93e885f552373e859773beb
     steps:
@@ -63,8 +63,8 @@ jobs:
         run: |
           if ((git rev-parse HEAD) -ne $env:EXPECTED_SHA) { throw 'Incorrect checkout SHA' }
           Write-Host "Tested SHA: $env:EXPECTED_SHA"
-          if ((git rev-parse HEAD^1) -ne $env:TARGET_BASE -or
-              (git rev-parse HEAD^2) -ne $env:CONTRIBUTION_SHA) {
+          if ((git rev-parse HEAD^2) -ne $env:TARGET_BASE -or
+              (git rev-parse HEAD^1) -ne $env:CONTRIBUTION_SHA) {
             throw 'The merge parents do not match the verified base and contribution'
           }
           Write-Host "Target base: $env:TARGET_BASE"
@@ -151,7 +151,7 @@ jobs:
       matrix:
         include:
           - revision: candidate
-            sha: 705a0deebda4c32d60ca263fa711fe17372ceaaa
+            sha: cdec714ab85209a08aabc929fc18864482e55acd
     name: TAEF on Windows 11 (${{ matrix.revision }})
     env:
       EXPECTED_SHA: ${{ matrix.sha }}
