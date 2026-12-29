@@ -90,7 +90,11 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                     Width = 240,
                     ItemsSource = new[] { "One", "Two" },
                 };
-                if (!useDefaultTemplate)
+                if (useDefaultTemplate)
+                {
+                    autoSuggestBox.VerticalAlignment = VerticalAlignment.Center;
+                }
+                else
                 {
                     autoSuggestBox.Template = (ControlTemplate)XamlReader.Load(@"
                         <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
@@ -123,6 +127,8 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                 popup = VisualTreeHelper.GetOpenPopupsForXamlRoot(autoSuggestBox.XamlRoot)
                     .Single(p => p.Name == "SuggestionsPopup");
                 popupBorder = (Border)popup.Child;
+                Verify.AreEqual(!useDefaultTemplate, popupBorder.RenderTransform is TranslateTransform,
+                    "The default template should use the popup offset, and the custom template should use its transform.");
                 popupSize = new Size(popupBorder.ActualWidth, popupBorder.ActualHeight);
                 Verify.IsGreaterThan(popupSize.Height, 0.0);
 
@@ -133,12 +139,14 @@ namespace Microsoft.UI.Xaml.Tests.MUXControls.ApiTests
                 MovePopupTo(openedAbove ? 40 : -120);
             });
             RunOnUIThread.WaitForTick();
+            IdleSynchronizer.Wait();
             RunOnUIThread.Execute(() =>
             {
                 VerifyPopupPlacement(!openedAbove);
                 MovePopupTo(openedAbove ? -120 : 40);
             });
             RunOnUIThread.WaitForTick();
+            IdleSynchronizer.Wait();
             using var popupClosed = new AutoResetEvent(false);
             try
             {

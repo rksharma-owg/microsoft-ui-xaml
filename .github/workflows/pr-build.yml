@@ -20,14 +20,14 @@ jobs:
       matrix:
         include:
           - revision: candidate
-            sha: 0652ea3e5d0bf5f9c095705251b35280c397bc80
+            sha: 705a0deebda4c32d60ca263fa711fe17372ceaaa
     name: Build ${{ inputs.flavor }} (${{ matrix.revision }})
     env:
       CL: /MP2
       WINUI_FLAVOR: ${{ inputs.flavor }}
       TARGET_BASE: 76e3bc4a30d40f2751eb0d5280a5694b170269b9
       EXPECTED_SHA: ${{ matrix.sha }}
-      CONTRIBUTION_SHA: a189c20477380c7062daa998364245bf79611f5a
+      CONTRIBUTION_SHA: 595988d6ec90edc2a93e885f552373e859773beb
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -151,7 +151,7 @@ jobs:
       matrix:
         include:
           - revision: candidate
-            sha: 0652ea3e5d0bf5f9c095705251b35280c397bc80
+            sha: 705a0deebda4c32d60ca263fa711fe17372ceaaa
     name: TAEF on Windows 11 (${{ matrix.revision }})
     env:
       EXPECTED_SHA: ${{ matrix.sha }}
