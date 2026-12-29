@@ -6,8 +6,10 @@
 #include "AutoSuggestBoxHelper.h"
 #include "CornerRadiusFilterConverter.h"
 #include "ResourceAccessor.h"
+#include "SharedHelpers.h"
 
 static constexpr auto c_popupName = L"SuggestionsPopup"sv;
+static constexpr auto c_upwardTransformName = L"UpwardTransform"sv;
 static constexpr auto c_popupBorderName = L"SuggestionsContainer"sv;
 static constexpr auto c_textBoxName = L"TextBox"sv;
 static constexpr auto c_textBoxBorderName = L"BorderElement"sv;
@@ -71,32 +73,79 @@ void AutoSuggestBoxHelper::OnKeepInteriorCornersSquarePropertyChanged(
 void AutoSuggestBoxHelper::OnAutoSuggestBoxLoaded(const winrt::IInspectable& sender, const winrt::IInspectable& args)
 {
     auto autoSuggestBox = sender.as<winrt::AutoSuggestBox>();
-    auto revokers = autoSuggestBox.GetValue(AutoSuggestEventRevokersProperty()).as<AutoSuggestEventRevokers>();
-
-    if (!revokers->m_popupOpenedRevoker || !revokers->m_popupClosedRevoker)
+    auto revokers = autoSuggestBox.GetValue(AutoSuggestEventRevokersProperty()).try_as<AutoSuggestEventRevokers>();
+    auto popup = GetTemplateChildT<winrt::Popup>(c_popupName, autoSuggestBox);
+    if (!revokers || (popup && revokers->m_popup.get() == popup))
     {
-        if (auto popup = GetTemplateChildT<winrt::Popup>(c_popupName, autoSuggestBox))
+        return;
+    }
+
+    revokers->m_popupOffsetChangedRevoker.revoke();
+    revokers->m_popupOpenedRevoker.revoke();
+    revokers->m_popupClosedRevoker.revoke();
+    revokers->m_popup = nullptr;
+
+    if (!popup)
+    {
+        return;
+    }
+
+    auto autoSuggestBoxWeakRef = winrt::make_weak(autoSuggestBox);
+    auto popupWeakRef = winrt::make_weak(popup);
+    revokers->m_popup = popupWeakRef;
+
+    const auto updateAfterPlacement = [autoSuggestBoxWeakRef, popupWeakRef]()
+    {
+        if (auto popup = popupWeakRef.get(); popup && popup.IsOpen())
         {
-            auto autoSuggestBoxWeakRef = winrt::make_weak(autoSuggestBox);
-
-            revokers->m_popupOpenedRevoker = popup.Opened(winrt::auto_revoke,
-                [autoSuggestBoxWeakRef](const winrt::IInspectable& sender, const winrt::IInspectable& args)
+            // Opened and offset callbacks can run before the popup applies its new position.
+            SharedHelpers::QueueCallbackForCompositionRendering([autoSuggestBoxWeakRef, popupWeakRef]()
+            {
+                auto autoSuggestBox = autoSuggestBoxWeakRef.get();
+                auto popup = popupWeakRef.get();
+                if (autoSuggestBox && autoSuggestBox.IsLoaded() && popup && popup.IsOpen() &&
+                    GetKeepInteriorCornersSquare(autoSuggestBox) &&
+                    popup == GetTemplateChildT<winrt::Popup>(c_popupName, autoSuggestBox))
                 {
-                    if (auto autoSuggestBox = autoSuggestBoxWeakRef.get())
-                    {
-                        UpdateCornerRadius(autoSuggestBox, /*IsDropDownOpen=*/true);
-                    }
-                });
-
-            revokers->m_popupClosedRevoker = popup.Closed(winrt::auto_revoke,
-                [autoSuggestBoxWeakRef](const winrt::IInspectable& sender, const winrt::IInspectable& args)
-                {
-                    if (auto autoSuggestBox = autoSuggestBoxWeakRef.get())
-                    {
-                        UpdateCornerRadius(autoSuggestBox, /*IsDropDownOpen=*/false);
-                    }
-                });
+                    UpdateCornerRadius(autoSuggestBox, /*isPopupOpen=*/true);
+                }
+            });
         }
+    };
+
+    revokers->m_popupOpenedRevoker = popup.Opened(winrt::auto_revoke,
+        [autoSuggestBoxWeakRef, updateAfterPlacement](const winrt::IInspectable&, const winrt::IInspectable&)
+        {
+            if (auto autoSuggestBox = autoSuggestBoxWeakRef.get())
+            {
+                UpdateCornerRadius(autoSuggestBox, /*isPopupOpen=*/true);
+                updateAfterPlacement();
+            }
+        });
+
+    revokers->m_popupClosedRevoker = popup.Closed(winrt::auto_revoke,
+        [autoSuggestBoxWeakRef](const winrt::IInspectable&, const winrt::IInspectable&)
+        {
+            if (auto autoSuggestBox = autoSuggestBoxWeakRef.get())
+            {
+                UpdateCornerRadius(autoSuggestBox, /*isPopupOpen=*/false);
+            }
+        });
+
+    const winrt::DependencyPropertyChangedCallback onOffsetChanged =
+        [updateAfterPlacement](const winrt::DependencyObject&, const winrt::DependencyProperty&)
+        {
+            updateAfterPlacement();
+        };
+
+    // The placement code writes to the transform when that template part is present.
+    if (auto transform = GetTemplateChildT<winrt::TranslateTransform>(c_upwardTransformName, autoSuggestBox))
+    {
+        revokers->m_popupOffsetChangedRevoker = RegisterPropertyChanged(transform, winrt::TranslateTransform::YProperty(), onOffsetChanged);
+    }
+    else
+    {
+        revokers->m_popupOffsetChangedRevoker = RegisterPropertyChanged(popup, winrt::Popup::VerticalOffsetProperty(), onOffsetChanged);
     }
 }
 
@@ -118,14 +167,28 @@ void AutoSuggestBoxHelper::UpdateCornerRadius(const winrt::AutoSuggestBox& autoS
         textBoxRadius = cornerRadiusConverter->Convert(textBoxRadius, textBoxRadiusFilter);
     }
 
+    auto areCornerRadiusEqual = [](const winrt::CornerRadius& c1, const winrt::CornerRadius& c2)
+    {
+        return c1.TopLeft == c2.TopLeft &&
+               c1.TopRight == c2.TopRight &&
+               c1.BottomRight == c2.BottomRight &&
+               c1.BottomLeft == c2.BottomLeft;
+    };
+
     if (auto popupBorder = GetTemplateChildT<winrt::Border>(c_popupBorderName, autoSuggestBox))
     {
-        popupBorder.CornerRadius(popupRadius);
+        if (!areCornerRadiusEqual(popupBorder.CornerRadius(), popupRadius))
+        {
+            popupBorder.CornerRadius(popupRadius);
+        }
     }
 
     if (auto textBox = GetTemplateChildT<winrt::TextBox>(c_textBoxName, autoSuggestBox))
     {
-        textBox.CornerRadius(textBoxRadius);
+        if (!areCornerRadiusEqual(textBox.CornerRadius(), textBoxRadius))
+        {
+            textBox.CornerRadius(textBoxRadius);
+        }
     }
 }
 
